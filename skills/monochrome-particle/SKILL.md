@@ -89,23 +89,27 @@ Example shape (matches `DEFAULT_CONFIG` in `reference.md`):
 - Use `OrthographicCamera` with `left`, `right`, `top`, `bottom` set each rebuild to `±(width/2 + buffer)` and `±(height/2 + buffer)` using the **same** `buffer` as the particle grid margin. Position the camera on +Z (e.g. 500) and `lookAt(0,0,0)`. Trade-off: no perspective foreshortening; the field looks slightly flatter than with a perspective camera.
 - **Drawable CSS size:** implement `readDrawableCssSize(canvas)` and use its `width`/`height` for grid math, orthographic frustum updates, and `renderer.setSize`. Take the **maximum** (per axis) of: `canvas.clientWidth`, `getBoundingClientRect()` width/height, `window.innerWidth`/`innerHeight`, `document.documentElement.clientWidth`/`clientHeight`, and `visualViewport` width/height when defined—so the buffer is never narrower than the painted layout when `innerWidth` lags split sidebars, mobile chrome, or first paint.
 - Wrap the canvas in a **full-bleed** layout box: e.g. `position: fixed; inset: 0; width: 100dvw; height: 100dvh` (or equivalent), and make the canvas `position: absolute; inset: 0; width/height: 100%; display: block; max-width: none; margin: 0; padding: 0`. Layout owns display size; the renderer must **not** use `setSize(..., true)` (do not let Three.js set inline canvas dimensions that fight CSS).
-- Use `WebGLRenderer` with `powerPreference: "high-performance"`, `alpha: false`, `depth: false`, `stencil: false`, and capped DPR (`Math.min(devicePixelRatio, 2)`).
+- Use `WebGLRenderer` with `powerPreference: "high-performance"`, `alpha: false`, `depth: false`, `stencil: false`, and capped DPR (up to `1.5` on mobile, `2` on desktop).
 - Call `renderer.setSize(width, height, false)` where `width`/`height` come from `readDrawableCssSize(canvas)`.
 - Build 2 to 3 particle layers using `BufferGeometry`, `ShaderMaterial`, `THREE.Points`, and additive blending. Set `points.frustumCulled = false` so large `gl_PointSize` does not disappear at the frustum edge.
+- Enforce area-based per-layer particle budgets by increasing effective spacing as the drawable area or public density multiplier grows. Base spacing on at least the layer's default density so lowering public density never expands transient candidate arrays. Target about 32k kept points total on mobile and 94k on desktop with the default tiers.
 - Generate a 32x32 radial-gradient canvas texture for soft circular particles.
+- Share one generated sprite texture across all particle layers and dispose it once on cleanup.
 - Use distance from the top-left plane origin for the cyan/purple/pink-style gradient, but keep actual colors configurable through uniforms.
 - Animate with `requestAnimationFrame`, time deltas, and a capped delta to avoid jumps after tab inactivity.
 - Skip rendering while the tab is hidden.
+- Respect `prefers-reduced-motion` and data-saver preferences by leaving a static CSS fallback visible instead of starting WebGL.
+- Treat renderer creation and context loss as recoverable: keep the static fallback visible and do not crash the page.
 - Update common visual props (`colors`, `speed`, `direction`, `pointSize`, `opacity`) through refs/uniforms without recreating the WebGL renderer. Update **`zoom`** by changing the orthographic frustum (same drawable width/height; divide half-extents by `zoom`), not by rebuilding points.
 - Rebuild particle geometry on density changes or whenever drawable size changes. Debounce rapid `ResizeObserver` callbacks with `requestAnimationFrame`. On first mount, run **two** nested `requestAnimationFrame` ticks before the first size-dependent build so `clientWidth` / `clientHeight` are not zero.
-- On cleanup, cancel rAF, disconnect `ResizeObserver`, remove listeners, dispose textures/geometries/materials/renderer, and clear the scene.
+- On cleanup, cancel the animation, resize, and both initial-layout rAF IDs; disconnect `ResizeObserver`; remove listeners; dispose textures/geometries/materials/renderer; and clear the scene.
 
-## Files To Read
+## Load Only What The Task Needs
 
-- Read **`FULL_BLEED_CANVAS.md`** (this folder) for edge-to-edge layout, `readDrawableCssSize`, `setSize(..., false)`, resize observers, and anti-pillarboxing rules—**read this before changing sizing or CSS.**
-- Read `reference.md` for shader contracts, sizing, layers, and performance rules.
-- Read `examples/MonochromeDotsBackground.tsx` for a complete background-only component: full-bleed wrapper + canvas, `readDrawableCssSize`, orthographic camera, `setSize(..., false)`, `ResizeObserver` + `window` + `visualViewport`, optional `document.body` portal, and prop-driven customization.
-- Optional: `examples/particle-config.example.json` — copy into your app as e.g. `src/particle-config.json` and import as documented in **Optional JSON** in this file and in `reference.md`.
+- **Prop/config tuning only:** use the Customization Contract and optional JSON shape above. Do not load the implementation reference or full example unless the existing component violates the contract.
+- **Generate or port the component:** read `reference.md`, then use `examples/MonochromeDotsBackground.tsx` as the canonical background-only implementation.
+- **Change sizing, CSS, portals, or fix pillarboxing:** read **`FULL_BLEED_CANVAS.md`** before editing. It defines `readDrawableCssSize`, `setSize(..., false)`, resize observers, and full-bleed layout rules.
+- **Create a config-file-driven demo:** optionally copy `examples/particle-config.example.json` into the target app and import it as documented above and in `reference.md`.
 
 The repository root also has **`FULL_VIEWPORT_PARTICLE_BACKGROUND.md`** (extra ortho/parity notes). **`FULL_BLEED_CANVAS.md` is duplicated in this skill folder** so vendoring only `skills/monochrome-particle/` still includes the full-bleed guide.
 

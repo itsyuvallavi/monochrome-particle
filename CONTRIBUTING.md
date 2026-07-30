@@ -14,6 +14,7 @@ Keep language **product-neutral** where possible: skills are Markdown instructio
 
 - Describe the change in plain language.
 - If you change behavior or the customization contract, update `reference.md` and the example component together.
+- Run `npm ci` and `npm run check` before opening the pull request.
 
 ## Scope for Monochrome Particle
 

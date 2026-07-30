@@ -1,0 +1,4 @@
+interface:
+  display_name: "Monochrome Particle"
+  short_description: "Build configurable Three.js particle backdrops"
+  default_prompt: "Use $monochrome-particle to build a configurable full-viewport particle background."

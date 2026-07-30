@@ -1,6 +1,6 @@
 # Monochrome Particle
 
-**[Repository](https://github.com/itsyuvallavi/monochrome-particle)**
+**[Repository](https://github.com/itsyuvallavi/monochrome-particle)** · **[Live playground](https://www.yuvallavi.com/monochrome)**
 
 [![Agent Skills](https://img.shields.io/badge/Agent_Skills-compatible-2dd4bf?style=flat-square)](https://github.com/vercel-labs/agent-skills)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
@@ -31,6 +31,7 @@ The repo includes a tiny TypeScript setup for checking the example component:
 ```bash
 npm install
 npm run typecheck
+npm run validate
 ```
 
 Example: orthographic zoom (frustum only; no geometry rebuild):

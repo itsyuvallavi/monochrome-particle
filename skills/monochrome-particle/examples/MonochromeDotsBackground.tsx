@@ -43,7 +43,7 @@ type ParticleSystem = {
 }
 
 /** Padding around the drawable rect for the particle grid; must match ortho frustum half-extent. */
-const GRID_BUFFER = 500
+const GRID_BUFFER = 220
 
 const DEFAULT_WRAPPER_STYLE: CSSProperties = {
   position: "fixed",
@@ -55,6 +55,9 @@ const DEFAULT_WRAPPER_STYLE: CSSProperties = {
   padding: 0,
   zIndex: 0,
   pointerEvents: "none",
+  backgroundColor: "#000",
+  backgroundImage:
+    "radial-gradient(circle at 16% 24%, rgba(20, 184, 210, 0.18), transparent 34%), radial-gradient(circle at 72% 64%, rgba(176, 102, 236, 0.14), transparent 38%), radial-gradient(circle at 92% 20%, rgba(236, 89, 158, 0.12), transparent 30%)",
 }
 
 const DEFAULT_CANVAS_STYLE: CSSProperties = {
@@ -209,9 +212,13 @@ function clampMultiplier(value: number | undefined, fallback: number, min: numbe
   return Math.min(max, Math.max(min, value))
 }
 
+function shouldUseStaticFallback() {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches || connection?.saveData === true
+}
+
 function disposeParticleSystems(scene: THREE.Scene, systems: ParticleSystem[]) {
   systems.forEach((system) => {
-    system.material.uniforms.uTexture.value?.dispose()
     system.particles.geometry.dispose()
     system.material.dispose()
     scene.remove(system.particles)
@@ -236,6 +243,7 @@ export function MonochromeDotsBackground({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const particleSystemsRef = useRef<ParticleSystem[]>([])
   const speedMultiplierRef = useRef(1.5)
+  const scheduleRebuildRef = useRef<(() => void) | null>(null)
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -276,10 +284,17 @@ export function MonochromeDotsBackground({
   )
 
   const runtimeConfigRef = useRef(runtimeConfig)
+  const previousDensityRef = useRef(runtimeConfig.densityMultiplier)
 
   useEffect(() => {
     runtimeConfigRef.current = runtimeConfig
   }, [runtimeConfig])
+
+  useEffect(() => {
+    if (previousDensityRef.current === runtimeConfig.densityMultiplier) return
+    previousDensityRef.current = runtimeConfig.densityMultiplier
+    scheduleRebuildRef.current?.()
+  }, [runtimeConfig.densityMultiplier])
 
   useEffect(() => {
     speedMultiplierRef.current = clampMultiplier(speed, 1.5, 0.05, 10)
@@ -318,7 +333,19 @@ export function MonochromeDotsBackground({
     const canvas = canvasRef.current
     if (!canvas) return
 
-    let isVisible = true
+    const hideCanvas = () => {
+      canvas.style.visibility = "hidden"
+    }
+    const showCanvas = () => {
+      canvas.style.removeProperty("visibility")
+    }
+
+    if (shouldUseStaticFallback()) {
+      hideCanvas()
+      return showCanvas
+    }
+
+    let isVisible = !document.hidden
     const handleVisibilityChange = () => {
       isVisible = !document.hidden
     }
@@ -332,28 +359,42 @@ export function MonochromeDotsBackground({
     camera.position.set(0, 0, 500)
     camera.lookAt(0, 0, 0)
 
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      alpha: false,
-      stencil: false,
-      depth: false,
-      preserveDrawingBuffer: false,
-      failIfMajorPerformanceCaveat: false,
-      powerPreference: "high-performance",
-    })
+    let renderer: THREE.WebGLRenderer
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: false,
+        alpha: false,
+        stencil: false,
+        depth: false,
+        preserveDrawingBuffer: false,
+        failIfMajorPerformanceCaveat: false,
+        powerPreference: "high-performance",
+      })
+    } catch {
+      document.removeEventListener("visibilitychange", handleVisibilityChange)
+      hideCanvas()
+      return showCanvas
+    }
 
     renderer.toneMapping = THREE.NoToneMapping
     renderer.outputColorSpace = THREE.SRGBColorSpace
 
     const gl = renderer.getContext()
     if (!gl || gl.isContextLost?.()) {
-      console.error("MonochromeDotsBackground: WebGL context unavailable")
+      document.removeEventListener("visibilitychange", handleVisibilityChange)
+      hideCanvas()
+      renderer.dispose()
+      return showCanvas
     }
 
     const drawableSizeRef = { current: { width: 0, height: 0 } }
+    const particleTexture = createCircleTexture()
+    let hasActiveContext = true
 
     const buildParticleSystems = () => {
+      if (!hasActiveContext) return
+
       disposeParticleSystems(scene, particleSystemsRef.current)
       particleSystemsRef.current = []
 
@@ -363,38 +404,34 @@ export function MonochromeDotsBackground({
       const { colors: activeColors, densityMultiplier, pointSizeMultiplier, opacityMultiplier, flowDirection: activeDirection, zoom: activeZoom } =
         runtimeConfigRef.current
 
-      renderer.setPixelRatio(Math.min(dpr, 2))
+      const isMobile = width < 768
+      renderer.setPixelRatio(Math.min(dpr, isMobile ? 1.5 : 2))
       renderer.setSize(width, height, false)
       updateOrthographicFrustum(camera, width, height, activeZoom)
 
       const originX = -width / 2
       const originY = height / 2
       const maxDistance = Math.sqrt(Math.pow(width / 2 - originX, 2) + Math.pow(-height / 2 - originY, 2))
-
-      const isMobile = width < 768
-      const isLowPerformance = isMobile || dpr < 2
+      const drawableArea = (width + GRID_BUFFER * 2) * (height + GRID_BUFFER * 2)
       const layers = isMobile
         ? [
-            { spacing: 6, density: 0.6, layer: 0 },
-            { spacing: 10, density: 0.4, layer: 1 },
+            { spacing: 6, density: 0.6, layer: 0, particleBudget: 18_000 },
+            { spacing: 10, density: 0.4, layer: 1, particleBudget: 14_000 },
           ]
-        : isLowPerformance
-          ? [
-              { spacing: 4, density: 0.8, layer: 0 },
-              { spacing: 6, density: 0.6, layer: 1 },
-              { spacing: 8, density: 0.4, layer: 2 },
-            ]
-          : [
-              { spacing: 4, density: 0.9, layer: 0 },
-              { spacing: 6, density: 0.6, layer: 1 },
-              { spacing: 8, density: 0.4, layer: 2 },
-            ]
+        : [
+            { spacing: 4, density: 0.9, layer: 0, particleBudget: 42_000 },
+            { spacing: 6, density: 0.6, layer: 1, particleBudget: 30_000 },
+            { spacing: 8, density: 0.4, layer: 2, particleBudget: 22_000 },
+          ]
 
       layers.forEach((config) => {
-        const cols = Math.ceil((width + GRID_BUFFER * 2) / config.spacing)
-        const rows = Math.ceil((height + GRID_BUFFER * 2) / config.spacing)
-        const particleCount = cols * rows
         const keepProbability = Math.min(1, Math.max(0, config.density * densityMultiplier))
+        const budgetDensity = Math.max(config.density, keepProbability)
+        const budgetSpacing = Math.sqrt((drawableArea * budgetDensity) / config.particleBudget)
+        const spacing = Math.max(config.spacing, budgetSpacing)
+        const cols = Math.ceil((width + GRID_BUFFER * 2) / spacing)
+        const rows = Math.ceil((height + GRID_BUFFER * 2) / spacing)
+        const particleCount = cols * rows
 
         const positions = new Float32Array(particleCount * 3)
         const delays = new Float32Array(particleCount)
@@ -406,8 +443,8 @@ export function MonochromeDotsBackground({
           for (let j = 0; j < rows; j++) {
             if (Math.random() > keepProbability) continue
 
-            const x = i * config.spacing - width / 2 - GRID_BUFFER
-            const y = j * config.spacing - height / 2 - GRID_BUFFER
+            const x = i * spacing - width / 2 - GRID_BUFFER
+            const y = j * spacing - height / 2 - GRID_BUFFER
             const z = config.layer * -10
 
             positions[index * 3] = x
@@ -430,7 +467,7 @@ export function MonochromeDotsBackground({
           fragmentShader,
           uniforms: {
             uTime: { value: 0 },
-            uTexture: { value: createCircleTexture() },
+            uTexture: { value: particleTexture },
             uWaveLayer: { value: config.layer },
             uMaxDistance: { value: maxDistance },
             uPointSizeMultiplier: { value: pointSizeMultiplier },
@@ -460,21 +497,40 @@ export function MonochromeDotsBackground({
         cancelAnimationFrame(resizeFrameId)
       }
       resizeFrameId = requestAnimationFrame(() => {
+        resizeFrameId = 0
+        if (!hasActiveContext) return
         buildParticleSystems()
         renderer.render(scene, camera)
       })
     }
+    scheduleRebuildRef.current = scheduleRebuild
 
     const handleResize = () => {
       scheduleRebuild()
     }
 
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
+    let layoutFrameId = 0
+    const initFrameId = requestAnimationFrame(() => {
+      layoutFrameId = requestAnimationFrame(() => {
+        if (!hasActiveContext) return
         buildParticleSystems()
         renderer.render(scene, camera)
       })
     })
+
+    const handleContextLost = (event: Event) => {
+      event.preventDefault()
+      hasActiveContext = false
+      hideCanvas()
+    }
+    const handleContextRestored = () => {
+      hasActiveContext = true
+      particleTexture.needsUpdate = true
+      showCanvas()
+      scheduleRebuild()
+    }
+    canvas.addEventListener("webglcontextlost", handleContextLost)
+    canvas.addEventListener("webglcontextrestored", handleContextRestored)
 
     window.addEventListener("resize", handleResize)
     const visualViewport = window.visualViewport
@@ -497,7 +553,7 @@ export function MonochromeDotsBackground({
       if (!isAnimating) return
 
       animationFrameId = requestAnimationFrame(animate)
-      if (!isVisible) return
+      if (!isVisible || !hasActiveContext) return
 
       const deltaTime = (currentTime - lastFrameTime) / 1000
       lastFrameTime = currentTime
@@ -519,7 +575,12 @@ export function MonochromeDotsBackground({
 
     return () => {
       isAnimating = false
+      scheduleRebuildRef.current = null
       cancelAnimationFrame(animationFrameId)
+      cancelAnimationFrame(initFrameId)
+      if (layoutFrameId) {
+        cancelAnimationFrame(layoutFrameId)
+      }
       if (resizeFrameId) {
         cancelAnimationFrame(resizeFrameId)
       }
@@ -527,18 +588,22 @@ export function MonochromeDotsBackground({
       visualViewport?.removeEventListener("resize", handleResize)
       resizeObserver?.disconnect()
       document.removeEventListener("visibilitychange", handleVisibilityChange)
+      canvas.removeEventListener("webglcontextlost", handleContextLost)
+      canvas.removeEventListener("webglcontextrestored", handleContextRestored)
 
       disposeParticleSystems(scene, particleSystemsRef.current)
       particleSystemsRef.current = []
+      particleTexture.dispose()
       renderer.renderLists.dispose()
       renderer.dispose()
       scene.clear()
+      showCanvas()
     }
-  }, [density, portalReady, useDocumentBodyPortal])
+  }, [portalReady, useDocumentBodyPortal])
 
   const tree = (
     <div ref={wrapperRef} className={wrapperClassName} style={mergedWrapperStyle}>
-      <canvas ref={canvasRef} className={className} style={mergedCanvasStyle} />
+      <canvas ref={canvasRef} className={className} style={mergedCanvasStyle} aria-hidden="true" />
     </div>
   )
 

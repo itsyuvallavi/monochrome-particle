@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "validate": "node scripts/validate-skill.mjs",
+    "check": "npm run typecheck && npm run validate"
   },
   "devDependencies": {
     "@types/react": "^19.2.2",

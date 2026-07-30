@@ -133,25 +133,19 @@ The fragment shader should:
 
 ## Layers
 
-Use mobile and desktop density tiers:
+Use mobile and desktop density tiers with explicit kept-point budgets:
 
 ```ts
 const layers = isMobile
   ? [
-      { spacing: 6, density: 0.6, layer: 0 },
-      { spacing: 10, density: 0.4, layer: 1 },
+      { spacing: 6, density: 0.6, layer: 0, particleBudget: 18_000 },
+      { spacing: 10, density: 0.4, layer: 1, particleBudget: 14_000 },
     ]
-  : isLowPerformance
-    ? [
-        { spacing: 4, density: 0.8, layer: 0 },
-        { spacing: 6, density: 0.6, layer: 1 },
-        { spacing: 8, density: 0.4, layer: 2 },
-      ]
-    : [
-        { spacing: 4, density: 0.9, layer: 0 },
-        { spacing: 6, density: 0.6, layer: 1 },
-        { spacing: 8, density: 0.4, layer: 2 },
-      ]
+  : [
+      { spacing: 4, density: 0.9, layer: 0, particleBudget: 42_000 },
+      { spacing: 6, density: 0.6, layer: 1, particleBudget: 30_000 },
+      { spacing: 8, density: 0.4, layer: 2, particleBudget: 22_000 },
+    ]
 ```
 
 Apply the public `density` multiplier to layer density:
@@ -159,6 +153,17 @@ Apply the public `density` multiplier to layer density:
 ```ts
 const keepProbability = Math.min(1, Math.max(0, layer.density * config.density))
 ```
+
+Bound expected kept points by increasing spacing for large drawable areas:
+
+```ts
+const drawableArea = (width + buffer * 2) * (height + buffer * 2)
+const budgetDensity = Math.max(layer.density, keepProbability)
+const budgetSpacing = Math.sqrt((drawableArea * budgetDensity) / layer.particleBudget)
+const spacing = Math.max(layer.spacing, budgetSpacing)
+```
+
+This keeps the visual hierarchy of the base spacing while preventing viewport size or a high density multiplier from producing unbounded geometry. The density floor also prevents a low public density from shrinking spacing and inflating the full candidate arrays before sampling. Do not use DPR as a device-performance signal; cap rendering resolution separately.
 
 Changing density should rebuild geometry because skipped particles are chosen during generation.
 
@@ -187,7 +192,7 @@ Set drawing buffer from **`readDrawableCssSize(canvas)`** (see Visual Model), ne
 
 ```ts
 const { width, height } = readDrawableCssSize(canvas)
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.5 : 2))
 renderer.setSize(width, height, false) // false: do not set inline width/height on the canvas element
 renderer.toneMapping = THREE.NoToneMapping
 renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -200,10 +205,13 @@ On resize, listen to **`window`**, **`visualViewport`** (when defined), and use 
 ## Performance And Cleanup
 
 - Skip rendering when `document.hidden` is true.
+- Keep a lightweight static CSS background visible when `prefers-reduced-motion` or data saver is enabled, or when WebGL creation fails.
 - Use delta time and cap it around `0.1` seconds.
 - Rebuild particle geometry whenever drawable size changes so rows, columns, mobile/desktop layer tiers, `uMaxDistance`, and the orthographic frustum stay in sync.
+- Rebuild geometry for density changes through a callback/ref; do not put `density` in the renderer-creation effect dependency list.
 - Set `frustumCulled = false` on `THREE.Points` when using large `gl_PointSize`.
-- Dispose generated textures, geometries, materials, render lists, and renderer on unmount; **`ResizeObserver.disconnect()`** in teardown.
+- Reuse one generated sprite texture across all layers. Dispose it once after disposing the layer geometries and materials.
+- Cancel both initial-layout rAF IDs as well as animation/resize rAFs on unmount; dispose generated textures, geometries, materials, render lists, and renderer; **`ResizeObserver.disconnect()`** in teardown.
 - Do not create a new Three.js object per particle.
 - Do not drive per-frame animation through React state.
 
@@ -222,7 +230,8 @@ Additive blending can look dim on some displays. Prefer props before editing sha
 To fill only a card, hero, or panel:
 
 - Wrap in `position: relative` with explicit width/height (or a flex child with `flex: 1` and a parent height).
-- Reuse the same **wrapper + absolutely inset canvas** pattern inside that box; `readDrawableCssSize(canvas)` follows `clientWidth` / `clientHeight` from the wrapper.
+- Reuse the same **wrapper + absolutely inset canvas** pattern inside that box.
+- Replace the canonical full-viewport `readDrawableCssSize` helper with a scoped version that only takes the maximum of `canvas.clientWidth` / `clientHeight` and its bounding-rect dimensions. The shipped helper also considers viewport/document sizes and would intentionally oversize a bounded region.
 - Point **`ResizeObserver.observe` at that wrapper** (and/or the canvas). The same pipeline applies: `readDrawableCssSize` → `setSize(..., false)` → orthographic frustum → grid rebuild.
 
 ## Forbidden Additions
